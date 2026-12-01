@@ -2,7 +2,7 @@
 /*
 Plugin Name: HDDen Common Error Handler
 Description: Добавляет на фронтенд функцию hdden_commonErrorHandler({'message': 'Hello PHP_EOLworld', 'reason': ''}), которая передает на бэкенд данные и отправляет их в telegram администратору
-Version: 1.0.3
+Version: 1.0.4
 Author: HDDen
 */
 
@@ -140,13 +140,16 @@ function hdden_commonErrorHandler(){
 	// ]
 	if (!empty($data)){
 
+		// Превращаем буквальные \r\n, \n и \r в переносы; длинную последовательность заменяем первой.
+		$line_breaks = ['\\r\\n', '\\n', '\\r', 'PHP_EOL'];
+
 		// фиксируем причину
 		$reason = '';
-		if (!empty($data['reason'])) $reason = str_replace('PHP_EOL', PHP_EOL, $data['reason']);
+		if (!empty($data['reason'])) $reason = str_replace($line_breaks, PHP_EOL, $data['reason']);
 
 		// фиксируем сообщение
 		$message = '';
-		if (!empty($data['message'])) $message = str_replace('PHP_EOL', PHP_EOL, $data['message']);
+		if (!empty($data['message'])) $message = str_replace($line_breaks, PHP_EOL, $data['message']);
 
 		// проверка заполненности и отправка
 		if ($reason || $message){
@@ -156,18 +159,31 @@ function hdden_commonErrorHandler(){
 			) : '';
 
 			// врезка для оповещения в телеграм
+			// Текст ошибки не является разметкой: например, <anonymous> нужно показать буквально.
+			$telegram_is_html = isset($plugin_config['telegram_sender_options']['parse_mode'])
+				&& strcasecmp($plugin_config['telegram_sender_options']['parse_mode'], 'HTML') === 0;
+			$telegram_reason = hdden_commonErrorHandler__escapeTelegramText($reason, $telegram_is_html);
+			$telegram_text = hdden_commonErrorHandler__escapeTelegramText($message, $telegram_is_html);
+			$telegram_host = hdden_commonErrorHandler__escapeTelegramText($_SERVER['HTTP_HOST'], $telegram_is_html);
+			$telegram_ip = hdden_commonErrorHandler__escapeTelegramText($client_ip, $telegram_is_html);
+			$telegram_user_agent = hdden_commonErrorHandler__escapeTelegramText(
+				!empty($_SERVER['HTTP_USER_AGENT']) ? $_SERVER['HTTP_USER_AGENT'] : '',
+				$telegram_is_html
+			);
 			$telegram_message = '';
-			if ($reason) $telegram_message .= 'reason: '.$reason.PHP_EOL;
-			if ($message) $telegram_message .= 'message: '.$message.PHP_EOL;
+			if ($reason) $telegram_message .= 'reason: '.$telegram_reason.PHP_EOL;
+			if ($message) $telegram_message .= 'message: '.$telegram_text.PHP_EOL;
 			if ($telegram_message) $telegram_message .= PHP_EOL; // чтобы отделить переданное от служебного
-			$telegram_message .= '💡'.$_SERVER['HTTP_HOST'].': служебное сообщение, '.$date.PHP_EOL;
-			$telegram_message .= 'ip: '.$client_ip.' (<a href="https://ipinfo.io/'.$client_ip.'">ipinfo.io</a>, <a href="https://ipgeolocation.io/ip-location/'.$client_ip.'">ipgeolocation.io</a>, <a href="https://www.whois.com/whois/'.$client_ip.'">whois.com</a>)'.PHP_EOL;
-			$telegram_message .= 'User Agent: '.(!empty($_SERVER['HTTP_USER_AGENT']) ? $_SERVER['HTTP_USER_AGENT'] : '').PHP_EOL;
+			$telegram_message .= '💡'.$telegram_host.': служебное сообщение, '.$date.PHP_EOL;
+			$telegram_message .= 'ip: '.$telegram_ip.' (<a href="https://ipinfo.io/'.$telegram_ip.'">ipinfo.io</a>, <a href="https://ipgeolocation.io/ip-location/'.$telegram_ip.'">ipgeolocation.io</a>, <a href="https://www.whois.com/whois/'.$telegram_ip.'">whois.com</a>)'.PHP_EOL;
+			$telegram_message .= 'User Agent: '.$telegram_user_agent.PHP_EOL;
 			//$telegram_message .= '<pre>'.(function_exists('hdden__minified_varexport') ? hdden__minified_varexport($submission_data, 'print_r') : print_r($submission_data, true)).'</pre>';
 
-			$GLOBALS['HDDEN_CMNERRHANDLER__TLG'] ? $GLOBALS['HDDEN_CMNERRHANDLER__TLG']->send(
-				$telegram_message
-			) : '';
+			if ($GLOBALS['HDDEN_CMNERRHANDLER__TLG']) {
+				$GLOBALS['HDDEN_CMNERRHANDLER__TLG']->send($telegram_message);
+			} elseif ($GLOBALS['HDDEN_CMNERRHANDLER__LOGGER']) {
+				$GLOBALS['HDDEN_CMNERRHANDLER__LOGGER']->write('Telegram: отправитель не инициализирован; проверьте настройки отправки');
+			}
 
 			unset($telegram_message);
 		} else {
@@ -189,6 +205,14 @@ function hdden_commonErrorHandler(){
 	if (function_exists('wp_die')){
         wp_die();
     }
+}
+
+/**
+ * Экранирует недоверенный текст в режиме HTML, чтобы ошибки браузера не ломали разметку Telegram.
+ * Служебные ссылки формируются отдельно, поэтому их HTML остаётся рабочим.
+ */
+function hdden_commonErrorHandler__escapeTelegramText($text, $is_html){
+	return $is_html ? htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') : $text;
 }
 
 /**

@@ -141,6 +141,7 @@ class HDDenTelegramSender__hdden_commonErrorHandler{
             if (!empty($message_parts)){
                 foreach ($message_parts as $part){
                     $response = json_decode($this->sender($part, $abonent));
+                    $this->logResponse($response);
 
                     // уберём ненужный массив из вывода
                     if (isset($response->result) && isset($response->result->entities)){
@@ -158,6 +159,7 @@ class HDDenTelegramSender__hdden_commonErrorHandler{
                 }
             } else {
                 $response = json_decode($this->sender($message, $abonent));
+                $this->logResponse($response);
                 // уберём ненужный массив из вывода
                 if (isset($response->result) && isset($response->result->entities)){
                     $response->result->entities = ''; 
@@ -179,7 +181,28 @@ class HDDenTelegramSender__hdden_commonErrorHandler{
     }
 
     /**
-     * Просто отправитель
+     * Записывает результат Telegram без полного ответа, текста сообщения и данных получателя.
+     */
+    private function logResponse($response){
+        $logger = isset($GLOBALS['HDDEN_CMNERRHANDLER__LOGGER']) ? $GLOBALS['HDDEN_CMNERRHANDLER__LOGGER'] : false;
+        if (!$logger) return;
+
+        if (is_object($response) && !empty($response->ok)) {
+            $logger->write('Telegram: сообщение отправлено');
+        } elseif (is_object($response)) {
+            $code = isset($response->error_code) ? (int) $response->error_code : 0;
+            // Сохраняем только стандартный префикс ошибки, не произвольный текст ответа API.
+            $description = isset($response->description) && is_string($response->description)
+                ? $response->description : '';
+            $parse_error = stripos($description, "can't parse entities") !== false;
+            $logger->write('Telegram: ошибка API, код '.$code.($parse_error ? '; не удалось разобрать разметку сообщения' : ''));
+        } else {
+            $logger->write('Telegram: пустой ответ или некорректный JSON; проверьте статус HTTP и cURL');
+        }
+    }
+
+    /**
+     * Отправляет сообщение через cURL и фиксирует сетевые ошибки без URL с токеном.
      */
     private function sender($message, $abonent){
 
@@ -204,6 +227,11 @@ class HDDenTelegramSender__hdden_commonErrorHandler{
             )
         );
         $out = curl_exec($ch);
+        $http_code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $curl_error = curl_errno($ch);
+        if (($curl_error || $http_code >= 400) && !empty($GLOBALS['HDDEN_CMNERRHANDLER__LOGGER'])) {
+            $GLOBALS['HDDEN_CMNERRHANDLER__LOGGER']->write('Telegram: HTTP '.$http_code.'; код ошибки cURL '.$curl_error);
+        }
         curl_close($ch);
         return $out;
     }
